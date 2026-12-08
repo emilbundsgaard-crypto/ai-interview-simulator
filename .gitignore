@@ -1,0 +1,6 @@
+.DS_Store
+website/config.php
+website/kb/
+*.mp4
+*.zip
+ASSIGNMENT-7.md
