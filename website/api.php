@@ -12,6 +12,30 @@ if (!is_array($cfg) || empty($cfg['ANTHROPIC_API_KEY']) || str_contains($cfg['AN
   fail(500, 'Server not configured: put your Anthropic API key in config.php.');
 $MODEL = $cfg['MODEL'] ?? 'claude-haiku-5-5';
 
+// --- all-time usage counter (tokens + cost), stored in usage.json next to this file ---
+// Prices per million tokens (USD), Claude Haiku 5.5, prompts up to 100k tokens. Override in config.php if prices change.
+$PRICE_IN  = (float)($cfg['PRICE_INPUT_PER_MTOK']  ?? 0.10);
+$PRICE_OUT = (float)($cfg['PRICE_OUTPUT_PER_MTOK'] ?? 0.50);
+$USAGE_FILE = __DIR__ . '/usage.json';
+function usage_update($in = 0, $out = 0) {
+  global $USAGE_FILE, $PRICE_IN, $PRICE_OUT;
+  $fh = fopen($USAGE_FILE, 'c+'); if (!$fh) return null;
+  flock($fh, LOCK_EX);
+  $u = json_decode(stream_get_contents($fh), true) ?: ['input_tokens'=>0,'output_tokens'=>0,'cost_usd'=>0.0,'requests'=>0,'since'=>date('c')];
+  if ($in || $out) {
+    $u['input_tokens']  += $in;
+    $u['output_tokens'] += $out;
+    $u['cost_usd']      += $in * $PRICE_IN / 1e6 + $out * $PRICE_OUT / 1e6;
+    $u['requests']      += 1;
+    ftruncate($fh, 0); rewind($fh); fwrite($fh, json_encode($u));
+  }
+  flock($fh, LOCK_UN); fclose($fh);
+  return $u;
+}
+
+$peek = json_decode(file_get_contents('php://input'), true);
+if (is_array($peek) && ($peek['stage'] ?? '') === 'stats') { echo json_encode(['usage' => usage_update()]); exit; }
+
 // --- simple per-IP rate limit: 40 requests per hour ---
 $ip = hash('sha256', ($_SERVER['REMOTE_ADDR'] ?? 'x') . 'aiint');
 $rlFile = sys_get_temp_dir() . "/aiint_$ip.json";
@@ -48,6 +72,7 @@ function claude($system, $user, $maxTokens) {
   $text = '';
   foreach (($j['content'] ?? []) as $b) if (($b['type'] ?? '') === 'text') $text .= $b['text'];
   if ($code !== 200 || $text === '') fail(502, 'LLM error: ' . ($j['error']['message'] ?? ($err ?: "HTTP $code")));
+  usage_update((int)($j['usage']['input_tokens'] ?? 0) + (int)($j['usage']['cache_creation_input_tokens'] ?? 0) + (int)($j['usage']['cache_read_input_tokens'] ?? 0), (int)($j['usage']['output_tokens'] ?? 0));
   return trim($text);
 }
 
@@ -65,7 +90,7 @@ if ($stage === 'q1' || $stage === 'q2') {
   $q = claude("$ROLE\n\n<source_note file=\"$topic\">\n" . note($topic) . "\n</source_note>",
     "Write exactly ONE interview question. Level: $level\nIt must be answerable from the source note. "
     . "Max 2 sentences. Output only the question text, nothing else.", 300);
-  echo json_encode(['topic' => $topic, 'question' => $q]); exit;
+  echo json_encode(['topic' => $topic, 'question' => $q, 'usage' => usage_update()]); exit;
 }
 
 if ($stage === 'feedback') {
@@ -85,7 +110,7 @@ if ($stage === 'feedback') {
     . "## Strengths\n## Knowledge gaps\n## Incorrect or incomplete answers\nFor each 🟡/❌: what the candidate said, and what the course material says (concise model answer).\n"
     . "## What to review\nBullets naming the source (title from the note's frontmatter, its source URL, and timestamps from the note where relevant).\n"
     . "Be concise, specific and accurate. If both answers are fully correct, say so and still suggest one thing to deepen.", 1600);
-  echo json_encode(['feedback' => $fb]); exit;
+  echo json_encode(['feedback' => $fb, 'usage' => usage_update()]); exit;
 }
 
 fail(400, 'Unknown stage');

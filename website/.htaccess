@@ -1,5 +1,5 @@
 # Block direct web access to the API key file and the knowledge base
-<FilesMatch "^config(\.example)?\.php$">
+<FilesMatch "^(config(\.example)?\.php|usage\.json)$">
   Require all denied
 </FilesMatch>
 RedirectMatch 403 /kb/
